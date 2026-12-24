@@ -1,0 +1,472 @@
+//test6 for 860C
+// to do : adapt values for overcurrent in motor.c and use flag overcurrent_detected to secure the system.
+// search for best lead angle for different erps and fill table
+// look if adc trigger at another time help; require probably another way to unable the motor
+// set another adc triggering when duty cycle increase (depend on sector)
+// check validity of sum of I1,I2,I3 when duty is near 100% (to see if triggering at mid point is still OK)
+// try to reduce ramp up for throttle and see if it is more responsive
+// measure time elapsed in ISR0 and ISR1
+// move last calculation about PWM in ISR1 after duty has been calculated (only if we are sure this is done before end of PWM cycle)
+// check if using cordic for park transform would save cpu time
+// at start up, test if using an offset of 30° helps when there is not yet an interpolation
+
+/*
+ * TongSheng TSDZ2 motor controller firmware/
+ *
+ * Copyright (C) Casainho, Leon, MSpider65 2021.
+ *
+ * Released under the GPL License, Version 3
+ */
+
+#ifndef _MAIN_H_
+#define _MAIN_H_
+
+//#include "config.h"
+// Uncomment the line below to compile for VLCD5 / VLCD6 / XH18 / EKD01 displays
+// Leave commented to compile for 860C display
+
+#define USE_TSDZ8_VLCD5_VERSION   // !!!!!!!!!!!! must be before #include "common.h" 
+
+#include "common.h"
+#include "current_protection.h"
+                                   
+#define FIRMWARE_VERSION "00.04.01"      // 0.4 = unified
+
+// here some parameters for testing/debugging
+#define DEBUG_ON_JLINK         (0)  // when 1, messages are generated on jlink; best is to connect only 3 wires (grnd + SWO and S???)
+
+#define USE_CONFIG_FROM_COMPILATION (0)  // this should normally be set on 0; Then values defined in configurator and stored in flash are applied
+                                        // set to 1 only if you want to give priority to
+                                         // the parameters defined in config_tsdz8.h and used for compilation
+                                         // this can be convenient for testing/debugging
+                                         // this parameter is not used for 860C display
+
+#define WHEEL_SPEED_SIMULATE  (0)   // 0 = do not simulate; when >0 =  fixed simulated speed in km/h 
+
+// default parameters for easy testing;  can be changed with uc_probe
+// in TESTING_MODE, motor is driven only by a fixed duty cycle (target) but can't exceed a given current
+//      when current is not reached, motor runs at max speed (for this duty cycle)
+//      the only way to stop it is using the brake.
+// to restore : to NORMAL_RUNNING_MODE
+#define DEFAULT_TEST_MODE_FLAG        NORMAL_RUNNING_MODE              //  TESTING_MODE  or NORMAL_RUNNING_MODE
+
+// parameters that can be adapted when in testing mode
+#define DEFAULT_BATTERY_CURRENT_TARGET_TESTING_A   0 // in Amp ; value set for safety when testing; 0 avoid taht motor run immediately, can be changed in uc_probe with ui8_battery_current_target_testing
+#define DEFAULT_DUTY_CYCLE_TARTGET_TESTING          60      // max 255 ; can be changed in uc_probe
+#define DEFAULT_RAMP_UP_INVERSE_TESTING     194     // min = 24(=100% accel), default= 194 (=0% accel)
+#define DEFAULT_RAMP_DOWN_INVERSE_TESTING   73     // min = 9 (=100%decel), default = 73 (=0% decel)
+
+#define GENERATE_LOG_DATA (1) // 1 = generate data for logger project in the upper part of RAM bank (!! do not enable ucprobe osciloscope in this case)
+
+// here the 2 modes; note TESTING_MODE = allow e.g. to find best global offset angle or to run at a fixed duty cycle
+#define NORMAL_RUNNING_MODE 0     // motor run as usual
+#define TESTING_MODE 1    // motor is controlled by a few set up defined in uc_probe
+
+#define GENERATE_DATA_FOR_REGRESSION_ANGLES (0) // 1 to let irq0 generate intervals to apply regtression and calculate best angles
+
+#define MY_ENABLED 1
+#define MY_DISABLED 0
+#define uCPROBE_GUI_OSCILLOSCOPE MY_DISABLED //MY_DISABLED // MY_ENABLED ; Do not enable logging when oscilloscope is enabled
+
+
+//#define APPLY_ENHANCED_POSITIONING (0) // 0 = do not apply; 1 = apply enhanced
+// enhanced means that we use only pattern 1 as reference +
+// that speed for angle extrapolation on next electric rotation includes a correction based on actual error
+// that speed for next rotation is based on the speed on last 180° (and not last 360°)
+// those rules apply only when rotor rotation speed is fast enough otherwise we use "normal positioning"
+// Normal positionning means that extrapolation is based on each pattern change and on speed on last 360°
+
+
+#define USE_INT_LUT (1)      // (0) use unsigned LUT for sinus
+                            // (1) use signed
+
+// *************** from here we have more general parameters 
+
+// this value can be optimized using uc_probe and changing slightly the "global offset angle" in order to get the lowest measured current for a given duty cycle 
+#define DEFAULT_HALL_REFERENCE_ANGLE 60 // 60 is the value when 256 = 360°, So it is about 60*360/256 = 86°
+    // value has been reduced from 66 to 60 when lead angle base is calculated with a table depening on velocity
+//#define MID__RISING_FALLING_EDGE_HALL_SENSOR 5 // half difference between first and second 180 ticks interval 
+#define FINE_TUNE_ANGLE_OFFSET 0 // to change a little hall reference angle
+// for CCU4 slice 2
+#define HALL_COUNTER_FREQ                      1000000 //it was 250000U // 250KHz or 4us ; now 1Mhz for more acuuracy
+
+#define PWM_DUTY_CYCLE_MAX                      254//254     128 to test hafl power and see if iu, iv, iw are ok
+#define PWM_DUTY_CYCLE_STARTUP	                15    // Initial PWM Duty Cycle at motor startup
+
+
+// ----------------------------------------------------------------------------------------------------------------
+// PWM related values (for 19 kHz)
+#define PWM_COUNTER_MAX					1680 // at 64 Mz // at 16Mhz from TSDZ2, it was 420 // 16MHz / 840 = 19,047 KHz                                        107
+#define MIDDLE_SVM_TABLE			(PWM_COUNTER_MAX/2)   // in TSDZ2, it was 107 because svm table was uint8_t and had a max of 215.
+                                                                        //TSDZ8 uses a table in uint16_t so it can be 2* higher
+// wheel speed parameters
+#define OEM_WHEEL_SPEED_DIVISOR			384 // at 19 KHz
+
+#define PWM_CYCLES_SECOND			(64000000/(PWM_COUNTER_MAX*2)) // 19047 = 55.5us (PWM period) 18 Khz // for TSDZ2, it was 16000000
+
+/*---------------------------------------------------------
+ NOTE: regarding duty cycle (PWM) ramping
+
+ Do not change these values if not sure of the effects!
+
+ A lower value of the duty cycle inverse step will mean
+ a faster acceleration. Be careful not to choose too
+ low values for acceleration.
+ ---------------------------------------------------------*/
+// ramp up/down PWM cycles count
+#define PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT			(uint8_t)(PWM_CYCLES_SECOND/98)  // 194
+#define PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN				(uint8_t)(PWM_CYCLES_SECOND/781) // 24
+#define PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT		(uint8_t)(PWM_CYCLES_SECOND/260) // 73
+#define PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN			(uint8_t)(PWM_CYCLES_SECOND/1953) //9
+#define CRUISE_DUTY_CYCLE_RAMP_UP_INVERSE_STEP				(uint8_t)(PWM_CYCLES_SECOND/78)  // 244
+#define WALK_ASSIST_DUTY_CYCLE_RAMP_UP_INVERSE_STEP			(uint8_t)(PWM_CYCLES_SECOND/78)  // 244
+#define THROTTLE_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT	(uint8_t)(PWM_CYCLES_SECOND/78)  // 244
+#define THROTTLE_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN		(uint8_t)(PWM_CYCLES_SECOND/390) //48
+
+
+// The ramp constants above are stored in uint8_t: they must stay in 1..255, otherwise they wrap silently
+// (e.g. PWM_CYCLES_SECOND/78 would be 256 = 0 for a PWM frequency of 19968 Hz or more)
+#if ((PWM_CYCLES_SECOND / 78) > 255) || ((PWM_CYCLES_SECOND / 1953) < 1)
+#error "PWM_CYCLES_SECOND is out of the range supported by the uint8_t duty cycle ramp constants (see main.h)"
+#endif
+
+// motor max speed | for TSDZ2 29 points for the sinewave at max speed (less than PWM_CYCLES_SECOND/29)
+//#define MOTOR_OVER_SPEED_ERPS	((PWM_CYCLES_SECOND/29) < 650 ?  (PWM_CYCLES_SECOND/29) : 650) 
+// 19000 cycles/sec /29 = 656 cycle/sec ; 1 cycle is 55 usec ; so 1 electric rotation = 29*55 = 1595 usec
+//  so for TSDZ2 one rotation takes 1595 *8 = 12760 usec ; so 78 rps = 4700 rpm
+//  for the same rpm, tsdz8 can has 2 more ticks                                            
+#define MOTOR_OVER_SPEED_ERPS	1300 
+
+// for TSDZ2
+//#define MOTOR_SPEED_FIELD_WEAKENING_MIN			490 // 90 rpm
+//#define ERPS_SPEED_OF_MOTOR_REENABLING				320 // 60 rpm
+//For TSDZ8, I expect that it must be 2 * smaller for the same mecanical speed (4 poles instead of 8)
+#define MOTOR_SPEED_FIELD_WEAKENING_MIN				245 // 90 rpm
+
+// for TSDZ8 is must be 2 * smaller (320 for TSDZ2 becomes 160)
+#define ERPS_SPEED_OF_MOTOR_REENABLING						160 // 60 rpm
+
+// foc angle multiplier
+// TSDZ2 48 volt motor has inductance = 135uH and 8 poles;
+// It seems TSDZ8 motor has an inductance of 180 uH and 4 pair of poles
+// So, TSDZ2 uses a multiplier = 39, TSDZ8 should use 39 * 180 / 135 * 4 / 8 = 26  (foc is based on erps*L*I/V) 
+// I reduce it because erps should be 2X lower due to the reduced number of poles
+// note : with version O.2.X, this parameter is not used anymore because lead angle is dynamically optimised
+#define FOC_ANGLE_MULTIPLIER					26
+
+// cadence
+#define CADENCE_SENSOR_CALC_COUNTER_MIN                         (uint16_t)((uint32_t)PWM_CYCLES_SECOND*100U/446U)  // 3500 at 15.625KHz ; 4270 at 19kHz
+// Cadence timeout at high speed (40 km/h), expressed in PWM ticks (80 ms: 20 sensor cycles per pedal turn => cadence min about 37 rpm)
+#define CADENCE_SENSOR_TICKS_COUNTER_MIN_AT_SPEED               (uint16_t)((uint32_t)PWM_CYCLES_SECOND*80U/ 1000U)   // 1520 at 19 khz
+#define CADENCE_TICKS_STARTUP                                   (uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/25U)  // 7619 ui16_cadence_sensor_ticks value for startup. About 7-8 RPM (6250 at 15.625KHz)
+#define CADENCE_SENSOR_STANDARD_MODE_SCHMITT_TRIGGER_THRESHOLD  (uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/446U)   // 446 ; software based Schmitt trigger to stop motor jitter when at resolution limits (350 at 15.625KHz)
+
+// Wheel speed sensor
+#define WHEEL_SPEED_SENSOR_TICKS_COUNTER_MAX			(uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/1157U)   // 164 at 19 khz (135 at 15,625KHz) something like 200 m/h with a 6'' wheel
+#define WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN			(uint16_t)((uint32_t)PWM_CYCLES_SECOND*1000U/477U) // 32767@15625KHz could be a bigger number but will make for a slow detection of stopped wheel speed
+
+#define WHEEL_SPEED_SENSOR_SIMULATION	0 // 1 allows to avoid the error after 12 sec if motor runs but not the wheel sensor
+                                            // 0 do not simulate
+
+
+
+// ----------------------------------------------------------------------------------------------------------------
+// ----------------------------------------------------------------------------------------------------------------
+
+/* Hall Sensors NOTE! - results after Hall sensor calibration experiment
+Dai test sulla calibrazione dei sensori Hall risulta che Trise - Tfall = 21 e cioè 84 us
+(1 Hall counter step = 4us).
+Quindi gli stati 6,3,5 (fronte di salita) vengono rilevati con un ritardo di 84us maggiore
+rispetto agli stati 2,1,4.
+Quindi per gli stati 6,3,5 va sommato 21 (21x4us=84us) al contatore Hall usato per l'interpolazione,
+visto che è partito con 84us di ritardo rispetto agli altri stati.
+In questo modo il contatore Hall viene allineato allo stesso modo per tutti gli stati, ma sarà
+comunque in ritardo di Tfall per tutti gli stati. Questo ritardo viene gestito con un ulteriore
+offset da sommare al contatore per tutti gli stati.
+Dai test effettuati risulta che Tfall vale circa 66us (16,5 step) a cui va sommato il ritardo fra							   
+la lettura del contatore Hall e la scrittura dei registri PWM che è sempre uguale a mezzo
+ciclo PWM (1/(19047*2) = 26,25us o 6,5 step).
+Quindi l'offset per gli stati 2,1,4 vale 23 (16,5+6,5) mentre per gli stati 6,3,5
+vale 44 (16,5+6,5+21).
+I test effettuati hanno inoltre calcolato che il riferimento angolare corretto non è 10 ma 4 step
+// traduction du commentaire de TSDZ2
+D'après les tests d'étalonnage du capteur Hall, il s'avère que Trise - Tfall = 21 et cela fait 84 µs
+(1 pas de compteur Hall = 4us).
+Ainsi, les états 6, 3, 5 (front montant) sont détectés avec un délai de 84 µs plus long
+par rapport aux états 2,1,4.
+Donc pour les états 6, 3, 5, vous devez ajouter 21 (21x4us=84us) au compteur Hall utilisé pour l'interpolation,
+car il a commencé 84us plus tard que les autres états.
+De cette façon, le compteur Hall est aligné de la même manière pour tous les États, mais il sera
+toujours en retard pour tous les états. Ce retard est traité avec un supplément
+décalage à ajouter au compteur pour tous les états.
+D'après les tests effectués, il apparaît que Tfall est d'environ 66us (16,5 pas) auquel il faut ajouter le délai entre
+lire le compteur Hall et écrire les registres PWM qui sont toujours égaux à la moitié
+Cycle PWM (1/(19047*2) = 26,25 µs ou 6,5 étapes).
+Ainsi, le décalage pour les états 2, 1, 4 est de 23 (16,5+6,5) tandis que pour les états 6, 3, 5
+vaut 44 (16,5+6,5+21).
+Les tests effectués ont également permis de calculer que la référence angulaire correcte n'est pas de 10 mais de 4 pas
+***************************************
+Test effettuato il 21/1/2021
+MOTOR_ROTOR_OFFSET_ANGLE:  10 -> 4
+HALL_COUNTER_OFFSET_DOWN:  8  -> 23
+HALL_COUNTER_OFFSET_UP:    29 -> 44
+****************************************
+*/
+
+#define FW_HALL_COUNTER_OFFSET_MAX              5 // 5*4=20us max time offset
+
+#define MOTOR_ROTOR_INTERPOLATION_MIN_ERPS      5 // it was 10 for tsdz2 that used 8 poles; tsdz8 uses 4 poles so erps is 2 smaller
+
+// adc torque offset gap value for error
+#define ADC_TORQUE_SENSOR_OFFSET_THRESHOLD		40 // was 30 for TSDZ2; changed to 60 for TSDZ8 because some motors have lot of difference depending on pedal position
+
+// Torque sensor values
+#define ADC_TORQUE_SENSOR_OFFSET_DEFAULT		170 // from 860c // changed by mstrens for TSDZ8; it was 150 for TSDZ2
+// adc torque range parameters for remapping
+#define ADC_TORQUE_SENSOR_RANGE_TARGET	  		160 // from 860c
+//#define ADC_TORQUE_SENSOR_RANGE_TARGET_MIN 		133 // from 860c
+
+//#define ADC_TORQUE_SENSOR_ANGLE_COEFF			11
+//#define ADC_TORQUE_SENSOR_ANGLE_COEFF_X10		(uint16_t)(ADC_TORQUE_SENSOR_ANGLE_COEFF * 10)
+
+
+
+/*
+// Torque sensor range values
+#define ADC_TORQUE_SENSOR_RANGE				(uint16_t)(PEDAL_TORQUE_ADC_MAX - PEDAL_TORQUE_ADC_OFFSET)
+#define ADC_TORQUE_SENSOR_RANGE_TARGET	  		160
+
+// Torque sensor offset values
+#if TORQUE_SENSOR_CALIBRATED
+#define ADC_TORQUE_SENSOR_CALIBRATION_OFFSET    (uint16_t)(((6 * ADC_TORQUE_SENSOR_RANGE) / ADC_TORQUE_SENSOR_RANGE_TARGET) + 1)
+#define ADC_TORQUE_SENSOR_MIDDLE_OFFSET_ADJ		(uint16_t)(((20 * ADC_TORQUE_SENSOR_RANGE) / ADC_TORQUE_SENSOR_RANGE_TARGET) + 1)
+#define ADC_TORQUE_SENSOR_OFFSET_ADJ			(uint16_t)(((PEDAL_TORQUE_ADC_OFFSET_ADJ * ADC_TORQUE_SENSOR_RANGE) / ADC_TORQUE_SENSOR_RANGE_TARGET) + 1)
+#else
+#define ADC_TORQUE_SENSOR_CALIBRATION_OFFSET    6
+#define ADC_TORQUE_SENSOR_MIDDLE_OFFSET_ADJ		20
+#define ADC_TORQUE_SENSOR_OFFSET_ADJ			PEDAL_TORQUE_ADC_OFFSET_ADJ
+#endif
+
+// adc torque range parameters for remapping
+#define ADC_TORQUE_SENSOR_DELTA_ADJ			(uint16_t)((ADC_TORQUE_SENSOR_MIDDLE_OFFSET_ADJ * 2) - ADC_TORQUE_SENSOR_CALIBRATION_OFFSET - ADC_TORQUE_SENSOR_OFFSET_ADJ)
+#define ADC_TORQUE_SENSOR_RANGE_INGREASE_X100   	(uint16_t)((ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ADC_TORQUE_SENSOR_RANGE)
+#define ADC_TORQUE_SENSOR_ANGLE_COEFF			11
+#define ADC_TORQUE_SENSOR_ANGLE_COEFF_X10		(uint16_t)(ADC_TORQUE_SENSOR_ANGLE_COEFF * 10)
+
+#define ADC_TORQUE_SENSOR_RANGE_TARGET_MIN 		(uint16_t)((float)((ADC_TORQUE_SENSOR_RANGE_TARGET / 2) \
+* (((ADC_TORQUE_SENSOR_RANGE_TARGET / 2) / ADC_TORQUE_SENSOR_ANGLE_COEFF + ADC_TORQUE_SENSOR_ANGLE_COEFF) / ADC_TORQUE_SENSOR_ANGLE_COEFF)))
+
+#define ADC_TORQUE_SENSOR_RANGE_TARGET_MAX 		(uint16_t)((ADC_TORQUE_SENSOR_RANGE_TARGET_MIN * (100 + PEDAL_TORQUE_ADC_RANGE_ADJ)) / 100)
+
+// parameters of the adc torque step for human power calculation
+#define PEDAL_TORQUE_PER_10_BIT_ADC_STEP_BASE_X100	34 // base adc step for remapping
+#define WEIGHT_ON_PEDAL_FOR_STEP_CALIBRATION		24 // Kg
+#define PERCENT_TORQUE_SENSOR_RANGE_WITH_WEIGHT		75 // % of torque sensor range with weight
+#define ADC_TORQUE_SENSOR_TARGET_WITH_WEIGHT		(uint16_t)((ADC_TORQUE_SENSOR_RANGE_TARGET * PERCENT_TORQUE_SENSOR_RANGE_WITH_WEIGHT) / 100)
+
+#define ADC_TORQUE_SENSOR_DELTA_WITH_WEIGHT		(uint16_t)(((((ADC_TORQUE_SENSOR_TARGET_WITH_WEIGHT \
+* ADC_TORQUE_SENSOR_RANGE_TARGET_MIN) / ADC_TORQUE_SENSOR_RANGE_TARGET)	* (100 + PEDAL_TORQUE_ADC_RANGE_ADJ) / 100) \
+* (ADC_TORQUE_SENSOR_TARGET_WITH_WEIGHT - ADC_TORQUE_SENSOR_CALIBRATION_OFFSET + ADC_TORQUE_SENSOR_OFFSET_ADJ \
+- ((ADC_TORQUE_SENSOR_DELTA_ADJ * ADC_TORQUE_SENSOR_TARGET_WITH_WEIGHT) / ADC_TORQUE_SENSOR_RANGE_TARGET))) / ADC_TORQUE_SENSOR_TARGET_WITH_WEIGHT)
+
+#define PEDAL_TORQUE_PER_10_BIT_ADC_STEP_CALC_X100	(uint8_t)((uint16_t)(((WEIGHT_ON_PEDAL_FOR_STEP_CALIBRATION * 167) \
+/ ((ADC_TORQUE_SENSOR_DELTA_WITH_WEIGHT * ADC_TORQUE_SENSOR_RANGE_TARGET_MAX) \
+/ (ADC_TORQUE_SENSOR_RANGE_TARGET_MAX - (((ADC_TORQUE_SENSOR_RANGE_TARGET_MAX - ADC_TORQUE_SENSOR_DELTA_WITH_WEIGHT) * 10) \
+/ PEDAL_TORQUE_ADC_ANGLE_ADJ))) \
+* PEDAL_TORQUE_PER_10_BIT_ADC_STEP_ADV_X100) / PEDAL_TORQUE_PER_10_BIT_ADC_STEP_BASE_X100))
+*/
+
+// scale the torque assist target current
+#define TORQUE_ASSIST_FACTOR_DENOMINATOR		60 // in tSDZ2, it is 120, reducing the value, increase the current for the same level
+
+// smooth start ramp
+#define SMOOTH_START_RAMP_DEFAULT					165 // 35% (255=0% long ramp)
+#define SMOOTH_START_RAMP_MIN						30
+
+// torque step mode Not used in 860C
+//#define TORQUE_STEP_DEFAULT				    0 // not calibrated
+//#define TORQUE_STEP_ADVANCED				1 // calibrated
+
+
+// adc current (38 = 6A, 50 = 8A, 112 = 18A, 124 = 20A , 136 = 22A, 143 = 23A, 187 = 30A)
+// The current limits (battery, phase, protections) are all in current_protection.h:
+// ADC_10_BIT_BATTERY_CURRENT_MAX is defined there (hardware limit).
+#include "current_protection.h"
+/*---------------------------------------------------------
+ NOTE: regarding ADC battery current max
+
+ This is the maximum current in ADC steps that the motor
+ will be able to draw from the battery. A higher value
+ will give higher torque figures but the limit of the
+ controller is 16 A and it should not be exceeded.
+ ---------------------------------------------------------*/
+
+// throttle ADC values used only in 860C version
+#define ADC_THROTTLE_MIN_VALUE			47 // used in 860c
+#define ADC_THROTTLE_MAX_VALUE			176 // used in 860C
+
+/*---------------------------------------------------------
+ NOTE: regarding throttle ADC values
+
+ Max voltage value for throttle, in ADC 8 bits step,
+ each ADC 8 bits step = (5 V / 256) = 0.0195
+
+ ---------------------------------------------------------*/
+
+// cadence sensor
+//#define CADENCE_SENSOR_NUMBER_MAGNETS			20U  // is not used in the code (hardcoded 60 min / 20 = 3)
+
+/*---------------------------------------------------------------------------
+ NOTE: regarding the cadence sensor
+
+ CADENCE_SENSOR_NUMBER_MAGNETS = 20, this is the number of magnets used for
+ the cadence sensor. Was validated on August 2018 by Casainho and jbalat
+
+ Cadence is calculated by counting how much time passes between two
+ transitions. Depending on if all transitions are measured or simply
+ transitions of the same kind it is important to adjust the calculation of
+ pedal cadence.
+ --------------------------------------------------------------------------*/
+
+
+// default values used only in 860C version
+#define DEFAULT_VALUE_BATTERY_CURRENT_MAX  10  // 10 amps Used only in 860C version
+
+/*---------------------------------------------------------
+
+ NOTE: regarding the torque sensor output values
+
+ Torque (force) value needs to be found experimentaly.
+
+ One torque sensor ADC 10 bit step is equal to 0.38 kg
+
+ Force (Nm) = 1 Kg * 9.81 * 0.17 (0.17 = arm cranks size)
+ --------------------------------------------------------------------------*/
+
+// ADC battery voltage measurement
+#define BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000		87  // conversion value verified with a cheap power meter = MVolt/adc10bit
+
+
+// ADC battery voltage to be subtracted from the cut-off
+#define DIFFERENCE_CUT_OFF_SHUTDOWN_10_BIT			100  // 9 Volts
+
+/*---------------------------------------------------------
+ NOTE: regarding ADC battery voltage measurement
+
+ 0.344 per ADC 8 bit step:
+
+ 17.9 V -->  ADC 8 bits value  = 52;
+ 40 V   -->  ADC 8 bits value  = 116;
+
+ This signal is atenuated by the opamp 358.
+ ---------------------------------------------------------*/
+
+// ADC battery current measurement
+#define BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100		16  // 0.16A x 10 bit ADC step
+
+// walk assist
+//#define WALK_ASSIST_THRESHOLD_SPEED		        (uint8_t)(WALK_ASSIST_THRESHOLD_SPEED_X10 / 10)
+#define WALK_ASSIST_WHEEL_SPEED_MIN_DETECT_X10	42
+#define WALK_ASSIST_ERPS_THRESHOLD			    20
+#define WALK_ASSIST_ADJ_DELAY_MIN			     4
+#define WALK_ASSIST_ADJ_DELAY_STARTUP			10
+#define WALK_ASSIST_DUTY_CYCLE_MIN              40
+#define WALK_ASSIST_DUTY_CYCLE_STARTUP			50
+#define WALK_ASSIST_DUTY_CYCLE_MAX              130
+#define WALK_ASSIST_ADC_BATTERY_CURRENT_MAX      40
+
+
+
+// security checks on the currents (see use in systick.c and motor.c): all the limits, ratios, delays and the DISABLE_* switches are in current_protection.h
+
+// note : Systick.c contains also some set up for lead angle (table, steps, RPM, ...)
+
+
+
+// for oem display
+
+
+#ifdef USE_TSDZ8_VLCD5_VERSION
+
+#include "config_tsdz8.h"
+
+#define MAIN_CONFIGURATOR_VERSION               7
+#define SUB_CONFIGURATOR_VERSION                0
+
+// Flash storage addresses
+#define ADDRESS_OF_M_CONFIG_FLASH               0x1000F000U
+#define ADDRESS_OF_M_CONFIGURATION_VARIABLES    0x1000FF00U
+#define VERSION_OF_M_CONFIGURATION_VARIABLES    0xAAEEU   // in previous version it was AADD. Changed to force a reload of default config
+
+// UART VLCD5 protocol
+#define UART_RX_BUFFER_LEN                      7
+#define RX_CHECK_CODE                           (UART_RX_BUFFER_LEN - 1)
+#define UART_TX_BUFFER_LEN                      9
+#define TX_CHECK_CODE                           (UART_TX_BUFFER_LEN - 1)
+#define TX_STX                                  0x43
+#define RX_STX                                  0x59
+
+// Display & Menu constants
+#define MILES                                   1
+#define DATA_INDEX_ARRAY_DIM                    6
+#define DELAY_DISPLAY_TORQUE_CALIBRATION        250
+#define FUNCTION_STATUS_OFF                     1
+#define FUNCTION_STATUS_ON                      (uint8_t)(100 + DISPLAY_STATUS_OFFSET)
+#define DISPLAY_STATUS_OFFSET                   5
+
+// Assist levels
+#define OFF                                     0
+#define ECO                                     1
+#define TOUR                                    2
+#define SPORT                                   3
+#define TURBO                                   4
+
+#define ASSIST_PEDAL_LEVEL0                     0x10
+#define ASSIST_PEDAL_LEVEL01                    0x80
+#define ASSIST_PEDAL_LEVEL1                     0x40
+#define ASSIST_PEDAL_LEVEL2                     0x02
+#define ASSIST_PEDAL_LEVEL3                     0x04
+#define ASSIST_PEDAL_LEVEL4                     0x08
+#define ASSIST_PEDAL_LEVEL5                     0x80
+
+#define BEFORE_ECO                              1
+#define AFTER_TURBO                             2
+
+#define OFFROAD_MODE                            0
+#define STREET_MODE                             1
+
+// OEM display codes
+#define CLEAR_DISPLAY                           0
+#define NO_FUNCTION                             0
+#define NO_FAULT                                0
+#define NO_ERROR                                0
+
+// Throttle modes
+#define DISABLED                                0
+#define PEDALING                                1
+#define W_O_P_6KM_H_ONLY                        2
+#define W_O_P_6KM_H_AND_PEDALING                3
+#define UNCONDITIONAL                           4
+
+// Battery & SOC constants
+#define DIFFERENCE_CUT_OFF_SHUTDOWN_8_BIT       26
+#define BATTERY_SOC                             0
+#define BATTERY_SOC_PERCENT_THRESHOLD_X10       150
+#define SOC_CALC_AUTO                           0
+#define SOC_CALC_WH                             1
+#define SOC_CALC_VOLTS                          2
+
+// Thresholds from Flash config
+#define WALK_ASSIST_THRESHOLD_SPEED_X10         (m_config.walk_assist_threshold_speed_x10)
+#define WALK_ASSIST_THRESHOLD_SPEED             (m_config.walk_assist_threshold_speed_x10 / 10)
+#define CRUISE_THRESHOLD_SPEED_X10              (c_CRUISE_THRESHOLD_SPEED_X10)
+
+// Misc OEM constants
+#define ODOMETER_COMPENSATION                   0
+//#define ZERO_ODOMETER_COMPENSATION              100000000 // not used anymore
+#define ASSISTANCE_WITH_ERROR_ENABLED           0
+#define AVAILABLE_FOR_FUTURE_USE                0
+
+#endif /* USE_TSDZ8_VLCD5_VERSION */
+
+#endif // _MAIN_H_

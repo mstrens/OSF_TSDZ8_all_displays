@@ -1,0 +1,576 @@
+Test step1
+J'ai fait 4 essais tous avec sample = 3. Voici les résultats:
+debug_cap_cov_x16[10]
+5682 322 -3854 0 5613 -4089 10 5417 -17 11
+5749 237 -3854 0 5778 -4203 18 5538 -20 11
+5654 165 -3842 -12 5770 -4205 37 5642 -24 10
+5851 202 -3911 -2 5768 -4184 4 5586 -7 9
+
+debug_cap_var_sum_x16
+1496
+1429
+1307
+1424
+
+debug_cap_ac1_x16[4]
+-1293 -1266 -1201 3
+-1050 -1060 -993 2
+-1612 -1668 -1584 1
+-1741 -1689 -1651 1
+
+debug_cap_mean_q8[4]
+520118 522678 520257 372
+520196 522735 520264 383
+519959 522448 520114 336
+520373 522838 520555 356
+
+Voici les résultats avec sample = 7. Il y a quelques différences
+debug_cap_cov_x16[10]
+5589 1705 -5108 18 5582 -1403 26 5414 -14 10
+
+debug_cap_var_sum_x16
+6976
+
+debug_cap_ac1_x16[4]
+-1692 2729 -1637 1
+
+debug_cap_mean_q8[4]
+520909 522817 520788 342
+
+Je joins aussi le log du buffer
+
+Test step2: avec battery current target = 2
+duty cycle : 60	100	140	180	210
+erps : 575/585	1095/1110	1620/1650	2150/2220	2520/2620
+IDC filtered : 0	0	0	1	1
+Idc 15b : 8/16	0/24	16/32	16/80	48/96
+irq0 max toujours 18
+irq1 max toujours 14
+A noter que quand je redescends battery current target testing à 0, le moteur ne s'arrête pas. PWMdyty cycle max est alors resté à 210.
+Je n'ai pas pu tester le brake car mon capteur est défectueux
+
+--------------
+Le capteur de frein a été réparé et est OK.
+
+pour la phase 3, j'ai mis une petite résistance avec le trainer pour augmenter le courant. J'aurais dû mettre duty_target_tesing = 120/150 mais j'ai mis moins car il suffisait d'avoir plus de 3000 pour imag2_filtered et j'avais déjà une valeur entre 3000 et 7000.
+
+
+J'ai fait le test 3 avec current target testing = 2 et duty target testing = 100. Voici les résultats. Ils fluctuent beaucoup et donc je donne les valeurs min et max lues. 
+Comme elles ne sont pas constantes et que la fréquence de lecture est assez lentes, elles ne sont peut être pas représentatives des extrèmes.
+A noter que c'est pêut-être la chaine et le trainer qui provoquent les variations. J'espère que ces données permettent quand même de tirer des conclusions.
+debug angle: 5000/62000
+raw Id= -400/100
+raw Iq= -200/1000
+idvar q7 = 65000/85000
+iqvar q7 = 140000/200000
+Imag2_filt = 3000/7500
+debugIuvw sum= -170/150
+erps=64/68
+
+
+------------------
+Suite à ce test, on a modifié le programme pour ajouter des filtres lents. Voici la discussion avec claude à ce sujet:
+
+On a constaté que le log de plusieurs variables ne donne pas des valeurs synchrones. Je pense que filtrer sera de toute façon utile pour voir directement dans uc l'influence d'un changement de certains paramètres (lead offset, cordic offset...). Je propose donc d'ajouter tous les filtres qui te paraissent utiles. S'il y a des valeurs dérivées (ratios Id/Iq?, ...) à calculer/suivre en live dans ucprobe lors d'une des étapes suivantes prévues, peux tu aussi directement les inclure dans le code soit dans systick soit dans ebike_app. Je pense par exemple pour l'étape 4 à ta remarque disant Calcul : r (comptes/A) ≈ |I| × 0,825 × D ÷ Idc. Si le lead dépasse environ 10°, multipliez le résultat par cos(lead). Précision attendue : 10 à 15 %. Il y a peut être d'autres valeurs qui seraient utiles dans cette phase ou une des suivantes
+
+Je vérifie dans motor.c comment le duty devient une tension (pour contrôler le facteur 0,825), puis je prépare le patch de systick.c.
+
+Le patch et systick.c complet (CRLF) sont prêts. Seul systick.c est modifié, et rien n'est ajouté dans les interruptions ADC/PWM. Le calcul tourne à 200 Hz à la fin de update_lead_angle(), en entiers sans flottants, pour environ 1 à 2 % de CPU de SysTick.
+
+Je n'ai pas pu compiler sous ModusToolbox. J'ai seulement testé le bloc sur PC (débordements, précision de l'arctangente, cas simulé avec r = 12,5 comptes/A). Le patch s'applique proprement sur ton systick.c actuel, et le résultat est identique au fichier complet.
+
+Réglages (ucProbe). Les valeurs publiées sont des entiers avec un suffixe d'unité : _x10 = dixièmes, _x100 = centièmes, _x1000 = millièmes.
+
+sf_filter_shift (7 par défaut) donne τ = 5 ms × 2^shift, soit 0,64 s. Après un changement de paramètre, compte environ 3 τ. Autorisé de 1 à 10.
+sf_reset : écris 1 pour repartir des valeurs présentes. Utile juste après un changement de lead, de cordic_offset ou de duty.
+sf_idc_offset_15b (0 par défaut) : décalage à retrancher d'Idc (1 unité = 0,005 A). À l'arrêt tu lisais ~1,4 comptes, soit ~0,06 A.
+
+Courants filtrés (comptes 12 bits ×10).
+
+sf_id_x10, sf_iq_x10.
+sf_imean_x10 = √(Id² + Iq²) filtrés : amplitude du courant fondamental. Ni la sinusoïde parasite ni l'ondulation n'y entrent, donc c'est la bonne valeur pour l'étape 4 (plus fiable que √Imag2).
+sf_imag_x10 : √ de l'Imag2 filtré, avec bruit et ondulation.
+sf_imag_over_imean_x100 : rapport des deux (100 = pas de bruit).
+sf_id_over_iq_x1000 : rapport Id/Iq.
+sf_psi_x10 : angle du courant en 0,1°, positif quand Id < 0, comme tes mesures.
+
+Côté batterie.
+
+sf_idc_x100 : Idc en 0,01 A.
+sf_duty_x1000 : D = duty/256.
+sf_lead_x10 : lead total en 0,1° (manual offset inclus).
+sf_phi_x10 = lead − ψ. C'est indicatif : il suppose que l'angle de Park et celui du PWM ont la même référence, ce qui n'est pas garanti.
+
+Ratio comptes/A (étape 4), ×10, à 0 si Idc < 0,3 A.
+
+sf_r_x10 : formule brute.
+sf_r_cos_x10 : multipliée par cos(lead).
+sf_r_dt_x10 : idem, avec la tension réduite par le temps mort.
+
+Indicateurs de bruit (σ en comptes ×10), pour comparer deux réglages à même vitesse et même charge.
+
+sf_id_sigma_x10, sf_iq_sigma_x10.
+sf_phase_sum_rms_x10 : valeur efficace de Iu+Iv+Iw. Utile aux étapes 5 et 6.
+
+Sur le facteur 0,825. J'ai vérifié dans motor.c que l'amplitude fondamentale de la table de PWM est de 923,8 pour une demi-période de 840. Cela donne m = 1,1 × D, donc 0,75 × 1,1 = 0,825. La formule est correcte pour un entraînement sinusoïdal sans pertes.
+
+Le temps mort peut fausser le ratio à duty faible. Il est de 120 ticks, soit 1,9 µs sur une période de 52,5 µs. Il retire environ 0,09 à m, ce qui représente environ 20 % de la tension à duty 100 et environ 10 % à duty 200. Ma précision de 10 à 15 % n'était donc pas valable à duty bas. Le vrai r est une constante du matériel. Mesure-le à plusieurs duties (60, 100, 140, 180) : la version dont la valeur reste la plus plate est la bonne. Si sf_r_dt_x10 est stable, c'est elle. Les pertes (Rds(on), diodes, batterie qui s'affaisse) restent hors modèle.
+----------------------------
+J'ai refait le test 3 avec les slow filter et en appliquant mieux la roue contre le trainer (sans doute moins de variations de couple). Voici les résultats
+battery current target testing 2A
+duty cycle testing 100 
+sf_id_x10 -110/-140
+sf_iq_x10 400/500
+sf_imean_x10 400/500
+sf_imag_x10 620/640
+sf_imag_over_imean_x100 140/160
+sf_id_over_iq_x1000 -250/-370
+
+sf_psi_x10 104/180
+sf_idc_x100 17/22
+sf_duty_x1000 390
+sf_lead_x10 80
+sf_phi_x10 -60/-100
+
+sf_r_x10 0
+sf_r_cos_x10 0
+sf_r_dt_x10 0
+sf_id_sigma_x10 260/263
+sf_iq_sigma_x10 361/365
+sf_phase_sum_rms_x10 326
+
+erps 65/67
+
+A noter que ui8_motor_enabled reste à 1 même après avoir mis current target et duty à 0 (et que le moteur se soit bien arrêté)
+
+
+-------- j'ai ajouté tous les sf dans uc probe (écran slow filtering)
+pour la phase 4, il faut
+- mettre une charge max sur le vélo ( à noter que la résistance est fortement dépendante de la vitesse de rotation donc à basse vitesse il n'est pas possible d'augmenter réellement la résistance)
+- augmenter current target testing à 5A (pour avoir un courant plus fort)
+- noter les variables sf des duty target de 100 140 et 180. 
+duty cycle testing 100 140 180
+sf_id_x10 -233 -585 -1081
+sf_iq_x10 1150 1350 1300
+sf_imean_x10 1180 1480 1680
+sf_imag_x10 1290 1570 1730
+sf_imag_over_imean_x100 108 106 104
+sf_id_over_iq_x1000 -200 -430 -845
+
+sf_psi_x10 112 233 400
+sf_idc_x100 92 209 349
+sf_duty_x1000 394 547 703
+sf_lead_x10 79 115 152
+sf_phi_x10 -33 -115 -252
+
+sf_r_x10 417 317 280
+sf_r_cos_x10 410 312 270
+sf_r_dt_x10 325 264 239
+sf_id_sigma_x10 283 295 280
+sf_iq_sigma_x10 447 434 376
+sf_phase_sum_rms_x10 280 280 330
+
+erps 62 93 124
+amperage multi 1 2 3.4A (à 0.5 A près car peu précis)
+
+-------------- prochaine étape :
+Étape 4b, ratio comptes/A : 
+à duty 140, faites varier la charge (Idc de 1 à plus de 4 A) 
+	en notant sf_r et sf_r_dt. 
+Puis à courant constant (par exemple 2 A), variez le duty.
+ Cherchez un plateau de r ; vous devriez trouver environ 25 comptes/A (ou une autre valeur)
+
+Avec duty target testing = 140 et un courant target de l'ordre de 4A, faire varier lead_offset pour minimiser r (donnera le ratio des phase current
+
+résultat de test 4 et 5
+
+Ces tests n'ont pas pris en compte les derniers fichiers que tu viens de transmettres (notamment pour la capture des hall et les divisions).
+  
+J'ai fait des tests avec un duty_cycle de 140 et de 170 et le même réglage du trainer que lors du test précédant.
+A noter que même si le trainer est inchangé, la charge varie fortement avec la vitesse de rotation car c'est inhérent au mode de fonctionnement du trainer.
+J'ai fait varier lead_manual_offset pour le duty de 140 (voir ci-dessous)
+
+A noter qu'avec le duty cycle target de 170, j'ai aussi fait varier lead_manual_offset de -20 à +20 par pas de 10.
+sf_r_x10 variait alors respectivement : 305 293 295 299 302
+Comme la valeur correspondant à -10 était la plus basse, je n'ai noté les données que pour cette valeur.
+
+Voici les mesures. Malgré le filtrage, les valeurs fluctuent (presque toutes) mais probablement de l'ordre de quelques % seulement (difficile à estimer avec uc_probe)
+duty cycle testing 140 140 140 140 140 140 170
+lead_manual_offset_10 -50 -20 0 20 40 60
+sf_id_x10 -199 -160 -551 -795 -920 -1040 -672
+sf_iq_x10 1430 1100 794 598 510 436 837 
+sf_imean_x10 1430 1110 980 1000 1051 1125 1075
+sf_imag_x10 1563 1250 1070 1060 1120 1200 1150
+sf_imag_over_imean_x100 108 111 109 107 106 106 108
+sf_id_over_iq_x1000 141 -175 -674 -1342 -1807 -2400 -805
+
+sf_psi_x10 -80 85 346 534 612 677 391 
+sf_idc_x100 145 139 136 138 145 151 203
+sf_duty_x1000 547 547 547 547 547 547 664
+sf_lead_x10 68 97 117 138 161 183 133
+sf_phi_x10 148 10 -223 -395 -450 -493 -256
+
+sf_r_x10 446 366 322 320 327 336 293
+sf_r_cos_x10 441 359 316 311 314 319 285
+sf_r_dt_x10 375 309 265 265 267 271 250
+sf_id_sigma_x10 389 355 270 267 271 273 284
+sf_iq_sigma_x10 479 445 355 295 308 338 350
+sf_phase_sum_rms_x10 82 87 86 88 90 89 84
+
+erps 99 99 100 102/104 103/104 105/108 124/128 
+
+A noter que la valeur sf_r_x10 la plus basse varie avec le duty et qu'à 170 elle est de 293 ce qui reste encore légèrement supérieur à la valeur trouvée lors d'un test précédant avec un duty de 180.
+
+------------------------------------
+Test suivant sur les conseils de claude ia (tester cette fois l'influence de cordic_offset
+
+À duty 140 et lead de base (offset 0, puis +20), mettez cordic_offset à 160 (128 + 32). Relevez psi, Id, Iq, sf_imean, sf_idc et erps.
+Si psi tombe de 35 à 53° vers environ 0 à ±10°, c'est le bon sens. S'il monte vers 80 à 90°, essayez 96 (128 − 32).
+Refaites ensuite le balayage du lead : le passage de psi par 0 doit coïncider avec le minimum de |I|, de R et d'Idc. Ensuite, répétez à une autre vitesse (par exemple duty 100 ou 200) : si la valeur optimale de cordic_offset change avec la vitesse, il faudra jouer sur i16_park_comp_x16.
+
+
+Remarque sur ta réponse précédente concernant les anomalies sur les données
+- Colonne 1 : la valeur était très problement 199 et non -199 (j(ai changé le signe en retapant car toutes les autres valeurs étaient négatives)
+- Tu dis que la ligne sf_id_sigma_x10 est identique à la ligne sf_r_dt_x10. Effectivement : 
+Voici les bonnes valeurs
+sf_r_dt_x10 375 309 265 265 267 271 250
+sf_id_sigma_x10 389 355 270 267 271 273 284 pour les six premières colonnes (389, 355, 270, 267, 271, 273). C'est vraisemblablement une erreur de copie : pouvez-vous la relire ?
+
+Les nouveaux tests ci-dessous ont été faits avec la même version qu'auparavant (donc pas avec les ptachs pour capture hall ni les divisions)
+
+duty cycle testing 140
+Cordic_offset 128
+sf_psi_x10 481
+r is min (=317) with lead_manual_offset_10 0 and 10
+sf_imean_x10 is min (=970) with lead_manual_offset_10 0
+sf_imag_x10 is min with lead_manual_offset_10 0 and 10
+
+duty cycle testing 140
+Cordic_offset 160
+sf_psi_x10 -76
+r is min (=316) with lead_manual_offset_10 0 and 10
+sf_imean_x10 is min (=970) with lead_manual_offset_10 0 and 10
+sf_imag_x10 is min (=1053) with lead_manual_offset_10 0 and 10
+
+duty cycle testing 140
+Cordic_offset 154
+sf_psi_x10 0/10
+r is min (=318) with lead_manual_offset_10 0 and 10
+sf_imean_x10 is min (=960/970) with lead_manual_offset_10 0 and 10
+sf_imag_x10 is min (=1062) with lead_manual_offset_10 0 and 10
+
+duty cycle testing 140
+Cordic_offset 128
+sf_psi_x10 481
+r is min (=317) with lead_manual_offset_10 0 and 10
+sf_imean_x10 is min (=970) with lead_manual_offset_10 0
+sf_imag_x10 is min with lead_manual_offset_10 0 and 10
+
+duty cycle testing 180
+Cordic_offset 128
+sf_psi_x10 480
+r is min (=287) with lead_manual_offset_10 -20 and -10
+sf_imean_x10 is min (=1150) with lead_manual_offset_10 -20
+sf_imag_x10 is min (1230) with lead_manual_offset_10 -20 and -10
+
+duty cycle testing 180
+Cordic_offset 160
+sf_psi_x10 23/30
+r is min (=286) with lead_manual_offset_10 -20 and -10
+sf_imean_x10 is min (=1140) with lead_manual_offset_10 -20
+sf_imag_x10 is min with lead_manual_offset_10 -20 and -10
+erps =139
+
+A noter aussi que sf_phase_sum_rms_x10 est remonté dans ces tests. J'ai oublié de noter la valeur mais je pense que c'était dans les 200 à 300.
+Comme toute la série de tests précédents a été faite sans redémarrer le moteur et ceux-ci sont une nouvelle série après redémarrage du moteur, il se pourrait donc que la différence s'explique par un déphasage entre les timers (CCU8 et CCU4) par exemple celui de PWM et celui de torque sensor.
+La synchronisation entre les 2 est sans doute possible mais il faut faire attention au fait que quand on fait motor disable, on arrete les timers pwm mais pas celui du torque.
+Si on resynchronise à chaque motor enable, il faut faire attention à ne pas laisser l'impulsion de 2,5us durer plus longtemps pour ne pas griller le transistor de commande de la bobine d'induction.
+
+----------------------- test de la version qui mesure les décalage de hall et de la variation de cordic avec duty.
+J'ai testé avec les modifications pour mesurer la latence hall.
+Premièrement, l'index doit être mis sur 1 et non 3 pour avoir des mesures consistantes
+Avec cet index, debug hall latency max us est 2.
+Dans l'array je constate par exemple que s'il y a 60000 cas à l'index 0 (0/1 us), il y en a environ 60 à l'index 1 (2-3us). 
+Il y a probablement nettement plus que 1/1000 de cas avec une latence de 1us que de 0us).
+NB : dans motor.c, j'ai mis DEBUG_HALL_LATENCY à 0 pour supprimer ce debugging et j'ai mis debug_hall_cap_index = 1.
+J'avais pour ce test DEBUG_SLOW_FILTERS à 1 et je l'ai laissé car c'est utile pour la suite des tests. Cela a peut être eu pour effet d'avoir plus de latence.
+Question: peut on supprimer la latence en lisant la capture au lieu du timer. Je suppose que cette amélioration n'a pas d'inconvénient.
+
+Rs: un patch a été installé pour toujours lire la capture (et non relire le timer ce qui devrait éviter la latence due aux divisions même si elle était acceptable.
+
+--------------------- tests pour vérifier la relation entre le bruit sur Iuvw et le déphasage des timer PWM et capteur de couple.
+
+voici les mesures.
+J'appliquais le frein pour arrêter le moteur. J'essayais de noter ADC Bias U, V et W tant que le frein était appliqué. Je relachais le frein, le moteur démarrait et je notais sf_phase_sum_rms et debug_torque_phase_at start.
+ A noter que je mesurais les ADC bias u v w avant d'appliquer le frein varie légèrement quand le frein est appliqué. Ex adc bias Iu varie entre 2029 et 2033, Iv 2039/2042, Iw 2030/2032.
+Peut être aurait il fallu noter valeurs après démarrage. Elles sont alors fixes.
+Après avoir noté les ADC bias pour les premières mesures, j'ai cessé de le faire car elles semblaient identiques (difficile à dire suite aux variations).
+Voici donc sf_phase sum rms et debug torque phase at start
+310/330 925
+85/91 563
+79/90 7
+275/290 991
+310/330 759
+275/305 941
+310/325 125
+275/290 713
+80/85 275
+83/88 1223
+95/110 1211
+275/295 367
+310/320 1179
+275/300 923
+270/290 495
+
+Après ces tests, j'ai aussi refait 2 tests pour avoir debug_Iuvw quand sf_phase sum rms valait repectivement environ 100 et environ 300.
+Quand sf_phase sum rms = 100, debug_Iuvw varie de -150 à 150 (difficile à lire car varie 3 X par sec)
+Quand sf_phase sum rms = 300, debug_Iuvw varie de -400 à 400 (difficile à lire car varie 3 X par sec)
+
+
+------------------------------ test de cordic_offset ---------------
+
+Par ailleurs, j'ai refais des tests pour voir la variation de cordic_offset en fonction du duty.
+Il était très difficile de trouver le lead manuel offset qui minimisait IMean. La plage de réglage était très grande. Je me suis donc basé sur id presque =0.
+Voici les 2 mesures faites:
+duty 110
+erps 73
+courant IDc environ 2A
+Id minimum avec lead manual offset = 50
+phy = 0 avec cordic = 158
+
+Second test avec un autre duty et une charge adaptée pour avoir vaguement le même amperage IDC
+duty 180
+erps = 140
+courant Idc environ 2,4A
+Id min (56) avec lead manual offset = -20
+phy = -26 avec cordic 158
+phy = 0 avec cordic 156.
+
+Comme cordic ne changeait pas beaucoup, je n'ai pas essayé de changer I16_park_comp.
+
+--------------- test en activant la correction automatique du lead angle ----------
+Mettre MAX_LEAD_CORR_DEGREE = 7
+ui8_lead_corr_enable = 1
+FW_LEAD_MAX_DEGREE = 0 (au lieu de 10 pour être sur de désactiver le FW
+Faire les essais à environ 2 A, à duty 100, 140 et 180, et enfin à 220
+Relever erps, sf_lead, sf_psi, sf_id, sf_r, sf_idc et lead_corr.
+
+Voici les relevé du test (à  noter que les valeurs fluctuent un peu)
+duty 100 140 180 220
+erps 66 100 121 179
+sf_id_x10 -10/+10 -7/+3 -3/+4 -2/+7
+sf_iq_x10 2000/2020 1870 1615 1000
+
+sf_psi_x10 -1/+1 0/1 -1/3 -1/0
+sf_idc
+lead total 2750/2790 2840/2870 2790/2800 2700/2760
+
+sf_r_x10 320 290 282/289 277
+
+lead_corr 1100 500/530 145/157 -650
+
+battery current 15 bits 360/400 528/580 592/600 480/540
+
+---------------- nouveau test avec plus de données et l'option hold
+Resultat de tests avec plus de sf_xxx et hold.
+Duty 140 140 140 180 180 180
+lead_manual_offset 0 -20 +20 0 -20 +20
+sf_filter 10 10 10 10 10 10
+sf_id_x10 9 -7 2 5 -10 1
+sf_iq_x10 1572 1458 1493 1156 1133 1159 
+
+sf_psi_x10 -2 1 0 -1 4 0
+sf_idc_x100 239 220 226 235 229 235
+sf_lead_x10 148 142 145 145 141 143
+
+sf_r_x10 296 299 298 285 287 286
+sf_id_sigma_x10 309 302 306 346 340 341
+sf_iq_sigma_x10 314 306 308 311 309 309
+sf_idc_offset_15b 0 0 0 0 0 0 0
+sf_lead_base_x10 125 123 125 158 155 155 
+sf_lead_corr_x10 22 39 0 -13 6 -33
+sf_erps_x10 1020 1018 1016 1380 1379 1375
+sf_psi_inst_min_x10 -71 -70 -75 -129 -97 -113
+sf_psi_inst_max_x10 86 92 83 76 86 89
+
+
+---------------------  test sur le bruit sur la somme Iu iv iw
+Résultat de test avec dbg_g0_q0r0[] etc...
+
+A noter que lors de la mise sous tension, le bruit était à 250/290
+Au premier démarrage et les suivants qui donnaient un bruit élévé (280/300) les données ont été les uivantes:
+dbg_pre_slice3 1438 1284 1210 1262
+dbg_g1qbur0 toujours 38 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g1_q0r0 toujours 416 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g0_qbur0 toujours 33 39 33 33 (les 4 mêmes valeurs dans l'array à chaque test - A noter un test de redémarrage avec une valeur différente 39 - il n'est pas exclu que le bruit ait été légèrement inférieur à 300)
+dbg_g0_q0r0 toujours 295 288 295 295 (les 4 mêmes valeurs de l'array à chaque test)
+
+Les redémarragse qui donnaient un bruit faible (95/109) les données ont été les uivantes:
+dbg_pre_slice3 1316 966 1584 6
+dbg_g1qbur0 toujours 38 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g1_q0r0 toujours 416 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g0_qbur0 toujours 32 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g0_q0r0 toujours 289 (les 4 mêmes valeurs de l'array lors des 4 tests)
+
+Peux tu en déduire quelque chose?
+
+A noter que:
+- tous les tests ont été faits en ne faisant qu'une fois un power on
+- le redémarrage était fait en actionnant le brake
+- pendant les périodes où le brake est actionné le bruit reste au même niveau que celui qu'il avait juste avant le brake.
+
+Il semble donc bien que certains registres jouent un rôle. 
+A noter que la seule mise sous tension dans ce test donne déjà une valeur de bruit élevée et ce alors que la fonction de démarrage n'a pas encore été activée et donc que l'on peut supposer que VADC est initialisé proprement (à vérfier)
+
+Peux tu déduire quelque chose de ces essais.
+
+--------------------------
+Test semblable mais en enregistrant aussi dbg_vf
+Le test montre 3 situations:
+bruit = environ 90 quand dbg_g0_q0r0 = 289 , dbg_g0_qbur0 = 33
+bruit = environ 280 quand dbg_g0_q0r0 = 295 , dbg_g0_qbur0 = 39
+bruit = environ 330 quand dbg_g0_q0r0 = 288 , dbg_g0_qbur0 = 32
+Dans tous les cas, dbg_vf vaut toujours 7.
+Est ce que le code pour remplir dbg_vf était correct. J'avais:
+dbg_vf[dbg_cnt] = (uint8_t)(((r1 >> 31) & 1U) | (((r2 >> 31) & 1U) << 1) | (((r3 >> 31) & 1U) << 2));
+N'est il pas normal d'avoir alors toujours 7?
+
+---------------------- test en enregistrant aussi sf_phase_sum_mean
+Voici quelques mesures:
+Pour moi il n'est pas évident de les interpréter. Voici quelques redémarrages. A noter que quand sf_phase_sum_rms est faible, la moyenne est fixe. dansles autres cas elle fluctue
+sf_phase_sum_rms 96/100 320/330 90/93 82/83 284/288 318/323
+sf_phase_sum_mean 40 /12/36 18 18 15/38 30/53
+sf_filter était mis à 10 pour avoir des données plus stables.
+A noter que (comme toujours), les offsets sont mis à jour durant chaque période ou le brake est activé.
+
+----------------------------------------
+Voici le résulat des test avec Iu, Iv, Iw sigma
+Avec low noise 
+Moteur tournant:
+Phase_sum_rms 86 75
+Phase_sum_mean 22 39
+Id_sigma 209 207
+Iq_sigma 285 285
+Imean 501 502
+erps 510 510
+Moteur arreté
+Phase_sum_rms 69 70
+Phase_sum_mean 22 39
+Iu_sigma 184 184
+Iv_sigma 183 179
+Iw_sigma 179 179
+
+Avec medium noise 
+Moteur tournant:
+Phase_sum_rms 284 287
+Phase_sum_mean 7 29
+Id_sigma 237 238
+Iq_sigma 292 290
+Imean 504 501
+erps 510 510
+Moteur arreté
+Phase_sum_rms 288 288
+Phase_sum_mean 40 30
+Iu_sigma 184 181
+Iv_sigma 180 180
+Iw_sigma 176 178
+
+Avec high noise 
+Moteur tournant:
+Phase_sum_rms 322 322
+Phase_sum_mean 30 26
+Id_sigma 240 241
+Iq_sigma 297 295
+Imean 498 510
+erps 510 510
+Moteur arreté
+Phase_sum_rms 620 315
+Phase_sum_mean 22 27
+Iu_sigma 183 179
+Iv_sigma 182 180
+Iw_sigma 180 174
+
+
+---------------------- tests de la meilleure formule pour calculer le lead
+
+Test fait avec field forwarding désactiver (angle max mis à 0 dans un define)
+Pour faire le test, on note toutes les données sf_xxx dans le uc_probe avec claude IA dans le nom
+Il faut aussi mettre le define sur testing et non normal running
+Pour démarer, il faut alors (dans uc probe) choisir un duty target testing (au dessus de 30) et un current target tesing > 0
+Pour arrêter, il faut mettre les 2 valeurs précitées à 0
+On peut changer le niveau de filtrage (sf_filter). En principe le mettre sur 10
+Comme les valeurs changent encore, il est bon de faire un reset (mettre à 1 dans Uc probe et puis après 10/20 sec de mettre hold à 1 pour figer les données et les noter
+
+Les résultats d'une série de tests 36V et 48V avec l'ancienne version du lead base utilisant une table fonction de erps et un terme en ID sont sur ggogle sheet.
+Les angles sont en dixième de degré. Certains I sont en xième d'amp d'autres sont peut être en unité ADC (à vérifier).
+
+
+
+
+
+
+---------------- à la fin retirer/commenter tous les debugs
+
+- remettre le define sur normal running dans main.c
+À mettre à 0 pour alléger les interruptions
+
+DEBUG_SLOW_FILTERS (systick.c, actuellement 1)
+DEBUG_PHASE_CURRENTS (motor.c, actuellement 1)
+DEBUG_IRQO_TIME et DEBUG_IRQ1_TIME (motor.c, actuellement 1)
+
+Déjà à 0, à laisser ainsi
+DEBUG_TORQUE_PHASE, DEBUG_NOISE_CAPTURE, DEBUG_HALL_LATENCY
+
+Remettre CPROT_TEST_SCALE_PERCENT à 100 au lieu de 60
+
+- exploiter le code déjà ajouté quand on pédale en arrière pour mettre à jour torque offset (toujours ou seulement si erreur de couple?)
+
+- vérifier en roulant si la correction automatique de lead reste faible (si pas adapter le coefficient qui avait été déterminé)
+//- remettre FW_LEAD_MAX_DEGREE à 6 si on veut pouvoir faire fonctionner le Feed forwarding.
+//- question : LEAD_TOTAL_MAX_DEGREE n'est il pas trop élevé : reduit de 45 à 35.
+- retirer la plupart des projet uc probe car les données ont changé
+
+
+
+- de plus dans ebike_app il y a pour le FW un test qui semble incorrect sut throttle
+Bug A : La condition sur le throttle (!ui8_adc_throttle_assist) est toujours vraie !
+Regarde la fin de apply_throttle() (ligne 787) :
+c
+    ui8_adc_throttle_assist = 0;
+}
+La variable ui8_adc_throttle_assist est remise à 0 systématiquement à la fin de apply_throttle(). Donc au cycle suivant dans ebike_control_motor(), !ui8_adc_throttle_assist est toujours égal à 1, même si tu utilises l'accélérateur à fond !
+• Correction : Si tu veux vraiment interdire le FW avec l'accélérateur, teste plutôt (!ui8_throttle_adc_in) && (!ui8_throttle_virtual). (Note : techniquement, autoriser le FW avec l'accélérateur ne pose aucun problème non plus).
+
+Dans update_slow_filters(), sf_lead_corr_min_x10 et max sont mis à jour avant le calcul de sf_lead_corr_x10 (qui est tout en bas de la fonction). Pense à déplacer le calcul de sf_lead_corr_x10 juste avant ses tests min/max pour éviter un décalage d'un échantillon lors d'un sf_reset.
+
+
+
+
+!!!!!!!! Test à faire selon claude ai concernant pll et gear shift
+PLL : je ne changerais rien sans mesures. Rien dans ce code ne le justifie. Pendant un passage de vitesse, compare debug_hall_angle et debug_pll_angle, et surveille hall_pattern_error_counter.
+
+Frein : la logique est cohérente, avec trois points à vérifier à l'essai :
+
+Signe de debug_iq, encore noté « to be checked ». S'il est inversé, le couple n'est pas supprimé.
+Vitesse de décharge. À 0,5 unité de duty par ms, on ne retire que 15 unités en 30 ms. Si les passages restent durs et que debug_iq n'est pas encore proche de 0, essaie SHIFT_RAMP_DOWN_STEP à 256.
+Reprise. La rampe douce dure 550 ms (600 moins 50), soit environ 54 unités au maximum. Si le duty est descendu de 100 unités, la rampe normale prend le relais avant d'être revenu au départ. En cas d'à-coup à ce moment, essaie SHIFT_RECOVERY_MS à 1000.
+
+A noter encore une remarque de claude ia concernant pll et gear shiftConséquence à vérifier.
+300 rpm correspondent à 20 erps. La PLL n'est donc conservée au redémarrage que si la vitesse dépasse 20 erps tout en restant sous ERPS_SPEED_OF_MOTOR_REENABLING. Si cette constante vaut 20 ou moins, pll_init() sera toujours appelée. Ce n'est pas dangereux, mais le « redémarrage à chaud » de la PLL n'aurait alors jamais lieu.
+
+-----------------------
+- à examiner une remarque de google ia:
+
+Double emploi et risque de désynchronisation sur ui8_adc_throttle_assist
+
+• Le problème : Dans apply_throttle() (ebike_app.c), ui8_adc_throttle_assist est calculé, utilisé pour modifier ui8_adc_battery_current_target, puis remis à 0 tout à la fin de la fonction (ui8_adc_throttle_assist = 0;). Or, dans ebike_control_motor() (appelée avant apply_throttle()), vous testez && (!ui8_adc_throttle_assist) pour activer le Field Weakening. Comme il est toujours remis à 0 à la fin du cycle précédent, cette condition est toujours vraie, même quand l'accélérateur est actif !
+• La correction : Supprimez la remise à zéro à la fin de apply_throttle() et réinitialisez ui8_adc_throttle_assist = 0; uniquement au début de ebike_control_motor() (avec les autres variables de contrôle).
+
+- se poser la question de savoir s'il faut un check sur le cas où le moteur tournerait encore après un timeout quand certaines données (current/duty?) sont à 0 comme cela est fait dans le version vlcd5 et qui donne l'erreur 9 je pense.
+
+Demander à claude de faire un manuel en anglais sur la façon de procéder pour faire les tests du lead, les unités des Sf, les points d'attention, les define à activer/vérifier avant de commencer...à ajouter à la doc
+
+Redemander à claude ia les corrections restant à faire (il y en avient des mineures au début, il y a eu aussi des suggestions qui avaient été reportées à plus tard - non tranchées)
+
+
+-----------------------
