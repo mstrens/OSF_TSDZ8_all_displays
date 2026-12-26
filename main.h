@@ -30,7 +30,7 @@
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "00.04.02"      // 0.4 = unified
+#define FIRMWARE_VERSION "00.04.03"      // 0.4 = unified
 
 // here some parameters for testing/debugging
 #define DEBUG_ON_JLINK         (0)  // when 1, messages are generated on jlink; best is to connect only 3 wires (grnd + SWO and S???)

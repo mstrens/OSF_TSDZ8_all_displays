@@ -1239,7 +1239,8 @@ void new_torque_sample(uint16_t ui16_adc_sample)
 // uint32_t ui32_pedal_torque_x100 (in controler) = ((uint32_t)ui16_adc_pedal_torque_delta * 167U + 1U) >> 1; // to get the same value as the display calculation
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MIN  20  // 10 Kg
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX  40  // 20 kg
-#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     192 // 75%
+#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     0 
+//#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     192 // 75%
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
 		ui16_adc_pedal_torque_offset_init = filter(ui16_adc_torque_filtered, ui16_adc_pedal_torque_offset_init , 4) ; // get filtered torque captured in motor.c irq1
