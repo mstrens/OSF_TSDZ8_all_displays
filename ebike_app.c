@@ -1302,12 +1302,17 @@ static void get_pedal_torque(void) {
 	
 	// When curves are used, conversion torque to target current is done directly in apply torque assist function
 	// this conversion uses ui16_adc_pedal_torque_delta (but this field can be modified inside torque assist function e.g. for smooth start)
-	// when linear normalised torque is smaller than offset, then set torque to 0 (security thresehold for sensor depending on pedal position)
-	if (ui16_adc_pedal_torque_filtered_no_curve < ui8_adc_pedal_torque_offset_adj) {
-		ui16_adc_pedal_torque_delta = 0;
-	} else {
-		ui16_adc_pedal_torque_delta = ui16_adc_pedal_torque_filtered_no_curve ;
-	}
+	// avoid getting assistance when torque is smaller than offset. Still when activated, keept assisntance to avoid jerking
+	static uint8_t ui8_torque_engaged = 0;
+    uint16_t ui16_release = (ui8_adc_pedal_torque_offset_adj < 2U) ? ui8_adc_pedal_torque_offset_adj : 2U;
+
+    if ((ui8_pedal_cadence_RPM == 0U) || (ui16_adc_pedal_torque_filtered_no_curve < ui16_release)) {
+        ui8_torque_engaged = 0;
+    }
+    if (ui16_adc_pedal_torque_filtered_no_curve >= ui8_adc_pedal_torque_offset_adj) {
+        ui8_torque_engaged = 1;
+    }
+    ui16_adc_pedal_torque_delta = ui8_torque_engaged ? ui16_adc_pedal_torque_filtered_no_curve : 0;
 	
 	// here ui16_adc_pedal_torque_delta is known
 	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;

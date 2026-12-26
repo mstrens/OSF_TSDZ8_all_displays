@@ -105,8 +105,8 @@
 * MON_IDC_MAX:            23   % (3)   max    Batt. current          ui32_adc_battery_current_15b       Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
 * MON_ERROR_FLAGS:        24  binary(4)latch  See note 1
 * MON_ERROR_CODE:         25  code(5)  latch  see CPROT_FATAL_... and CPROT_SOFT_... below
-* MON_ERROR_CURRENT:      26  % (3)   latch  Current of the code     phase codes: 40 A, battery codes: 21 A; out of range if no code or comparator
-* MON_DEBUG:              27      (5)          For debugging          ui8_mon_debug_in_foc or ui8_mon_debug_in_motor_current (free for live debugging)
+* MON_ERROR_CURRENT:      26   % (3)   latch  Current of the code     phase codes: 40 A, battery codes: 21 A; out of range if no code or comparator
+* MON_DEBUG:              27     (5)          For debugging          ui8_mon_debug_in_foc or ui8_mon_debug_in_motor_current (free for live debugging)
 *                      Others : out of range (182 in buffer[18] -> 254 in FOC on display, 255 in buffer[20] -> 51.0 in motor curent on display)
 *
 *   Angles: all in 1/10 of degrees rounded to the nearest. Apply for psi, lead and correction. 255 = no sample since the reset (min/max of the correction and of psi only).

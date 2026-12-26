@@ -25,12 +25,12 @@
 // Uncomment the line below to compile for VLCD5 / VLCD6 / XH18 / EKD01 displays
 // Leave commented to compile for 860C display
 
-#define USE_TSDZ8_VLCD5_VERSION   // !!!!!!!!!!!! must be before #include "common.h" 
+//#define USE_TSDZ8_VLCD5_VERSION   // !!!!!!!!!!!! must be before #include "common.h" 
 
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "00.04.01"      // 0.4 = unified
+#define FIRMWARE_VERSION "00.04.02"      // 0.4 = unified
 
 // here some parameters for testing/debugging
 #define DEBUG_ON_JLINK         (0)  // when 1, messages are generated on jlink; best is to connect only 3 wires (grnd + SWO and S???)
