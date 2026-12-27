@@ -1266,6 +1266,8 @@ void new_torque_sample(uint16_t ui16_adc_sample)
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MIN  20  // 10 Kg
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX  40  // 20 kg
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     0 
+
+#define TORQUE_IIR_SHIFT  4  // time constant: 3 = 0.2 s, 4 = 0.4 s, 5 = 0.8 s
 //#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     192 // 75%
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
@@ -1330,7 +1332,23 @@ static void get_pedal_torque(void) {
 	// When curves are used, conversion torque to target current is done directly in apply torque assist function
 	// this conversion uses ui16_adc_pedal_torque_delta (but this field can be modified inside torque assist function e.g. for smooth start)
 	// avoid getting assistance when torque is smaller than offset. Still when activated, keept assisntance to avoid jerking
-	static uint8_t ui8_torque_engaged = 0;
+	
+	// extra IIR low pass after the one-revolution average (called every 25 ms)
+	{
+		static uint16_t ui16_iir_acc = 0; // filtered value x 2^TORQUE_IIR_SHIFT
+		if (ui8_TSamplesNum < 20) {
+			// buffer not yet full (start): no extra delay
+			ui16_iir_acc = ui16_adc_pedal_torque_filtered_no_curve << TORQUE_IIR_SHIFT;
+		} else {
+			ui16_iir_acc += ui16_adc_pedal_torque_filtered_no_curve - (ui16_iir_acc >> TORQUE_IIR_SHIFT);
+			ui16_adc_pedal_torque_filtered_no_curve = ui16_iir_acc >> TORQUE_IIR_SHIFT;
+		}
+	}
+
+    
+    
+    
+    static uint8_t ui8_torque_engaged = 0;
     uint16_t ui16_release = (ui8_adc_pedal_torque_offset_adj < 2U) ? ui8_adc_pedal_torque_offset_adj : 2U;
 
     if ((ui8_pedal_cadence_RPM == 0U) || (ui16_adc_pedal_torque_filtered_no_curve < ui16_release)) {
