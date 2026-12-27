@@ -230,6 +230,10 @@ uint8_t ui8_startup_assist_flag = 0;
 static uint8_t ui8_startup_assist_adc_battery_current_target = 0;
 
 // Debug & Testing
+
+// PAS transitions counter, used to measure torque delta variation on each crank revolution
+static uint8_t ui8_delta_range_pas_count = 0;
+
 uint16_t debug1 = 0, debug2 = 0, debug3 = 0, debug4 = 0, debug5 = 0, debug6 = 0, debug7 = 0, debug8 = 0, debug9 = 0;
 uint16_t ui16_adc_throttle;
 uint8_t ui8_pwm_duty_cycle_max = PWM_DUTY_CYCLE_MAX;
@@ -751,6 +755,22 @@ static void apply_smooth_start(void)
 // Unified torque-based assistance (handles POWER, TORQUE, eMTB, and HYBRID modes via precalculated LUT)
 static void apply_torque_assist(void)
 {
+    
+    // Show in debug_foc (max - min) of torque delta over the last crank revolution (20 PAS samples)
+    {
+        static uint16_t ui16_delta_min = 0xFFFF;
+        static uint16_t ui16_delta_max = 0;
+        if (ui16_adc_pedal_torque_delta < ui16_delta_min) ui16_delta_min = ui16_adc_pedal_torque_delta;
+        if (ui16_adc_pedal_torque_delta > ui16_delta_max) ui16_delta_max = ui16_adc_pedal_torque_delta;
+        if (ui8_delta_range_pas_count >= 20) {
+            uint16_t ui16_range = ui16_delta_max - ui16_delta_min;
+            ui8_mon_debug_in_foc = (ui16_range > 255U) ? 255U : (uint8_t)ui16_range;
+            ui16_delta_min = 0xFFFF;
+            ui16_delta_max = 0;
+            ui8_delta_range_pas_count = 0;
+        }
+    }
+    
     // Smooth start progressively ramps ui16_adc_pedal_torque_delta when starting from standstill
     if (ui8_smooth_start_enabled) {
         apply_smooth_start();
@@ -1206,6 +1226,8 @@ void new_torque_sample(uint16_t ui16_adc_sample)
     #if ENABLE_PEDAL_TORQUE_STATE_MANAGEMENT
     ui16_torque_last_pas_sample = ui16_TorqueDeltaADC_norm;
     ui8_torque_new_pas_sample = 1;
+    
+    ui8_delta_range_pas_count++; // to debug the difference between torque delta max and min over 1 pedal rotation.
     #endif
 
     ui16_TSampleOld = ui16_TSamples[ui8_TSamplesPos];
