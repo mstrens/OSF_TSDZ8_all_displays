@@ -663,12 +663,14 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 }
 
 // Calculate motor ramp depending on speed and cadence (faster reaction when running fast)
+#define RAMP_DOWN_INVERSE_STEP_ASSIST_MIN  30  // fastest ramp down while assisting (brake keeps its own minimum)
 static void set_motor_ramp(void)
 {
     uint8_t ui8_tmp;
     if (ui16_wheel_speed_x10 >= 200) { // above 20 km/h use fast acceleration
         ui8_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN;     // 24
-        ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN; // 9
+        //ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN; // 9    
+        ui8_duty_cycle_ramp_down_inverse_step = RAMP_DOWN_INVERSE_STEP_ASSIST_MIN; // TEST
     }
     else {
         ui8_duty_cycle_ramp_up_inverse_step = map_ui8((uint8_t)(ui16_wheel_speed_x10 >> 2), // at low speed, use user slower acceleration
@@ -688,12 +690,14 @@ static void set_motor_ramp(void)
                 (uint8_t)10, // 10*4 = 40 -> 4 kph
                 (uint8_t)50, // 50*4 = 200 -> 20 kph
                 (uint8_t)ui8_duty_cycle_ramp_down_inverse_step_default,
-                (uint8_t)PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN);  // 9
+//                (uint8_t)PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN);  // 9
+                (uint8_t)RAMP_DOWN_INVERSE_STEP_ASSIST_MIN);  // TEST
         ui8_tmp = map_ui8(ui8_pedal_cadence_RPM,
                 (uint8_t)20, // 20 rpm
                 (uint8_t)70, // 70 rpm
                 (uint8_t)ui8_duty_cycle_ramp_down_inverse_step_default,
-                (uint8_t)PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN);  // 9
+//                (uint8_t)PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN);  // 9             
+                (uint8_t)RAMP_DOWN_INVERSE_STEP_ASSIST_MIN);  // TEST
         if (ui8_tmp < ui8_duty_cycle_ramp_down_inverse_step) {
             ui8_duty_cycle_ramp_down_inverse_step = ui8_tmp;
         }
