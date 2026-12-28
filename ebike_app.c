@@ -133,10 +133,10 @@ uint8_t ui8_eMTB_based_on_power = 1; // legacy flag (eMTB now uses the unified t
 static uint8_t toffset_cycle_counter = 0;
 
 // Spider logic (20-sample crank-revolution circular buffer)
-static uint16_t ui16_TSamples[21];
+static int16_t i16_TSamples[21];  // signed: negative when raw ADC is below offset
 static uint8_t ui8_TSamplesNum = 0;
 static uint8_t ui8_TSamplesPos = 0;
-static uint16_t ui16_TSum = 0;
+static int16_t i16_TSum = 0;
 static int16_t i16_TorqueDiffSamePosition = 0;         // difference between two samples taken at the same PAS position
 static int16_t i16_TorqueDiffSamePositionFiltered = 0;
 static uint16_t ui16_TorqueInstantFiltered = 0;        // filtered instantaneous torque in get_pedal_torque (at 40Hz)
@@ -230,10 +230,6 @@ uint8_t ui8_startup_assist_flag = 0;
 static uint8_t ui8_startup_assist_adc_battery_current_target = 0;
 
 // Debug & Testing
-
-// PAS transitions counter, used to measure torque delta variation on each crank revolution
-static uint8_t ui8_delta_range_pas_count = 0;
-
 uint16_t debug1 = 0, debug2 = 0, debug3 = 0, debug4 = 0, debug5 = 0, debug6 = 0, debug7 = 0, debug8 = 0, debug9 = 0;
 uint16_t ui16_adc_throttle;
 uint8_t ui8_pwm_duty_cycle_max = PWM_DUTY_CYCLE_MAX;
@@ -667,7 +663,8 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 }
 
 // Calculate motor ramp depending on speed and cadence (faster reaction when running fast)
-#define RAMP_DOWN_INVERSE_STEP_ASSIST_MIN  30  // fastest ramp down while assisting (brake keeps its own minimum)
+#define RAMP_DOWN_INVERSE_STEP_ASSIST_MIN  PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN// 9 in tsdz2 ; tested with 30 to reduce jerking // fastest ramp down while assisting (brake keeps its own minimum)
+
 static void set_motor_ramp(void)
 {
     uint8_t ui8_tmp;
@@ -755,23 +752,7 @@ static void apply_smooth_start(void)
 // Unified torque-based assistance (handles POWER, TORQUE, eMTB, and HYBRID modes via precalculated LUT)
 static void apply_torque_assist(void)
 {
-    
-    // Show in debug_foc (max - min) of torque delta over the last crank revolution (20 PAS samples)
-    {
-        static uint16_t ui16_delta_min = 0xFFFF;
-        static uint16_t ui16_delta_max = 0;
-        if (ui16_adc_pedal_torque_delta < ui16_delta_min) ui16_delta_min = ui16_adc_pedal_torque_delta;
-        if (ui16_adc_pedal_torque_delta > ui16_delta_max) ui16_delta_max = ui16_adc_pedal_torque_delta;
-        if (ui8_delta_range_pas_count >= 20) {
-            uint16_t ui16_range = ui16_delta_max - ui16_delta_min;
-            ui8_mon_debug_in_foc = (ui16_range > 255U) ? 255U : (uint8_t)ui16_range;
-            ui16_delta_min = 0xFFFF;
-            ui16_delta_max = 0;
-            ui8_delta_range_pas_count = 0;
-        }
-    }
-    
-    // Smooth start progressively ramps ui16_adc_pedal_torque_delta when starting from standstill
+        // Smooth start progressively ramps ui16_adc_pedal_torque_delta when starting from standstill
     if (ui8_smooth_start_enabled) {
         apply_smooth_start();
     }
@@ -1214,34 +1195,44 @@ static void get_battery_voltage(void)
 // here the code for get_pedal_torque()
 // 20 transtions/revolution (one every 18 deg)
 // @120 rmp: 40 transitions/sec 1 every 25 ms
-// on exit, ui16_TSum contains the sum of 20 values (if ui8_TSampleNum = 20 = buffer is full)
+// on exit, i16_TSum contains the sum of 20 values (if ui8_TSampleNum = 20 = buffer is full)
 
+
+#define TORQUE_SAMPLE_NEGATIVE_MAX  25U  // limit of a sample below offset (normalised units)
 void new_torque_sample(uint16_t ui16_adc_sample)
 {
+    int16_t i16_sample;
     uint16_t ui16_TorqueDeltaADC_norm;
-    uint16_t ui16_TSampleOld;
+    int16_t i16_TSampleOld;
 
     ui16_TorqueDeltaADC_norm = pedal_torque_linearise_adc(ui16_adc_sample); // linearise and normalise raw ADC (0..160)
+
+    // value stored for the average keeps its sign, so that noise around the offset cancels out
+    i16_sample = (int16_t)ui16_TorqueDeltaADC_norm;
+    if ((ui8_pedal_torque_parameters_error == 0U) && (ui16_adc_sample < ui16_adc_pedal_torque_offset)) {
+        uint32_t ui32_below = ((uint32_t)(ui16_adc_pedal_torque_offset - ui16_adc_sample)
+                * ui32_pedal_torque_k1_q16 + 32768U) >> 16;
+        if (ui32_below > TORQUE_SAMPLE_NEGATIVE_MAX) ui32_below = TORQUE_SAMPLE_NEGATIVE_MAX;
+        i16_sample = -(int16_t)ui32_below;
+    }
 
     #if ENABLE_PEDAL_TORQUE_STATE_MANAGEMENT
     ui16_torque_last_pas_sample = ui16_TorqueDeltaADC_norm;
     ui8_torque_new_pas_sample = 1;
-    
-    ui8_delta_range_pas_count++; // to debug the difference between torque delta max and min over 1 pedal rotation.
     #endif
-
-    ui16_TSampleOld = ui16_TSamples[ui8_TSamplesPos];
+    
+    i16_TSampleOld = i16_TSamples[ui8_TSamplesPos];
     if (ui8_TSamplesNum == 20) {
         // Signed difference between samples at the same crank angle on consecutive strokes
-        i16_TorqueDiffSamePosition = (int16_t)ui16_TorqueDeltaADC_norm - (int16_t)ui16_TSampleOld;
-        ui16_TSum -= ui16_TSampleOld; // remove oldest sample from rolling sum
+        i16_TorqueDiffSamePosition = (int16_t)ui16_TorqueDeltaADC_norm - ((i16_TSampleOld > 0) ? i16_TSampleOld : 0);
+        i16_TSum -= i16_TSampleOld; // remove oldest sample from rolling sum
     } else {
         i16_TorqueDiffSamePosition = 0;
         ui8_TSamplesNum++;
     }
-
-    ui16_TSamples[ui8_TSamplesPos] = ui16_TorqueDeltaADC_norm;
-    ui16_TSum += ui16_TorqueDeltaADC_norm;
+    
+    i16_TSamples[ui8_TSamplesPos] = i16_sample;
+    i16_TSum += i16_sample;
 
     ui8_TSamplesPos++;
     if (ui8_TSamplesPos >= 20) {
@@ -1263,12 +1254,14 @@ void new_torque_sample(uint16_t ui16_adc_sample)
 // uint16_t ui16_adc_pedal_torque_delta_display; // ADC vitual scale; use to transmit the adc torque being used by display when it calculates human torque (multiplying by ADC step)
 //                                               // based on ui16_adc_pedal_torque_filtered_no_curve
 // uint32_t ui32_pedal_torque_x100 (in controler) = ((uint32_t)ui16_adc_pedal_torque_delta * 167U + 1U) >> 1; // to get the same value as the display calculation
-#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MIN  20  // 10 Kg
-#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX  40  // 20 kg
-#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     0 
+#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MIN  40  // 20 Kg
+#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX  80  // 40 kg
+#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     192 // 75%
 
-#define TORQUE_IIR_SHIFT  4  // time constant: 3 = 0.2 s, 4 = 0.4 s, 5 = 0.8 s
-//#define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8     192 // 75%
+// Asymmetric IIR after the torque average (called every 25 ms). Shift 0..8: 0 = no filter,
+// 2 = 0.1 s, 3 = 0.2 s, 4 = 0.4 s, 5 = 0.8 s
+#define TORQUE_IIR_SHIFT_UP    2  // torque rising
+#define TORQUE_IIR_SHIFT_DOWN  4  // torque falling
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
 		ui16_adc_pedal_torque_offset_init = filter(ui16_adc_torque_filtered, ui16_adc_pedal_torque_offset_init , 4) ; // get filtered torque captured in motor.c irq1
@@ -1303,7 +1296,7 @@ static void get_pedal_torque(void) {
 	
 	// Calculate final torque value to use for human power, assistance, ...
 	if (ui8_TSamplesNum == 20) {
-		uint16_t ui16_TorqueAverage = ui16_TSum / 20; // Average torque over one complete crank revolution
+		uint16_t ui16_TorqueAverage = (i16_TSum > 0) ? (uint16_t)(i16_TSum / 20) : 0U; // Average torque over one complete crank revolution
 		// Absolute value of filtered same-position torque difference
 		uint16_t ui16_abs_diff = (i16_TorqueDiffSamePositionFiltered >= 0) ? (uint16_t)i16_TorqueDiffSamePositionFiltered : (uint16_t)(-i16_TorqueDiffSamePositionFiltered);
 		// Calculate instantaneous torque weight (Q8: 256 = 100%)
@@ -1316,14 +1309,14 @@ static void get_pedal_torque(void) {
 					(TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX - TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MIN); }
 		}
 		// Limit instantaneous torque weight using the configured ratio
-		ui16_alpha_q8 = (ui16_alpha_q8 * TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8) >> 8;
+		ui16_alpha_q8 = (ui16_alpha_q8 * TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_RATIO_Q8) >> 8; // e.g. Above max, apply 75% of new value (if ratio_Q8 = 192)
 	
 		// Blend average torque and filtered instantaneous torque
 		ui16_adc_pedal_torque_filtered_no_curve = ((uint32_t)ui16_TorqueAverage * (256 - ui16_alpha_q8) +
 				(uint32_t)ui16_TorqueInstantFiltered * ui16_alpha_q8) >> 8;
 	} else if (ui8_TSamplesNum > 0) {
 		// Partial buffer: use the available average
-		ui16_adc_pedal_torque_filtered_no_curve = ui16_TSum / ui8_TSamplesNum;
+		ui16_adc_pedal_torque_filtered_no_curve = (i16_TSum > 0) ? (uint16_t)(i16_TSum / ui8_TSamplesNum) : 0U;
 	} else {
 		// No PAS sample available, use current value
 		ui16_adc_pedal_torque_filtered_no_curve = ui16_TorqueDeltaADC_norm;
@@ -1333,25 +1326,27 @@ static void get_pedal_torque(void) {
 	// this conversion uses ui16_adc_pedal_torque_delta (but this field can be modified inside torque assist function e.g. for smooth start)
 	// avoid getting assistance when torque is smaller than offset. Still when activated, keept assisntance to avoid jerking
 	
-	// extra IIR low pass after the one-revolution average (called every 25 ms)
+	// asymmetric IIR low pass after the one-revolution average
 	{
-		static uint16_t ui16_iir_acc = 0; // filtered value x 2^TORQUE_IIR_SHIFT
-		if (ui8_TSamplesNum < 20) {
+
+		static uint32_t ui32_iir_acc = 0; // filtered value x 256
+		uint32_t ui32_target = (uint32_t)ui16_adc_pedal_torque_filtered_no_curve << 8;
+    	if (ui8_TSamplesNum < 20) {
 			// buffer not yet full (start): no extra delay
-			ui16_iir_acc = ui16_adc_pedal_torque_filtered_no_curve << TORQUE_IIR_SHIFT;
-		} else {
-			ui16_iir_acc += ui16_adc_pedal_torque_filtered_no_curve - (ui16_iir_acc >> TORQUE_IIR_SHIFT);
-			ui16_adc_pedal_torque_filtered_no_curve = ui16_iir_acc >> TORQUE_IIR_SHIFT;
+			ui32_iir_acc = ui32_target;
+ 		} else {
+			if (ui32_target >= ui32_iir_acc) {
+				ui32_iir_acc += (ui32_target - ui32_iir_acc) >> TORQUE_IIR_SHIFT_UP;
+			} else {
+				ui32_iir_acc -= (ui32_iir_acc - ui32_target) >> TORQUE_IIR_SHIFT_DOWN;
+			}
+			ui16_adc_pedal_torque_filtered_no_curve = (uint16_t)((ui32_iir_acc + 128U) >> 8);
 		}
 	}
 
-    
-    
-    
-    static uint8_t ui8_torque_engaged = 0;
-    uint16_t ui16_release = (ui8_adc_pedal_torque_offset_adj < 2U) ? ui8_adc_pedal_torque_offset_adj : 2U;
-
-    if ((ui8_pedal_cadence_RPM == 0U) || (ui16_adc_pedal_torque_filtered_no_curve < ui16_release)) {
+    // avoid torque assistance as long as torque do not reach the offset. Then stay enabled as long pedaling    
+    static uint8_t ui8_torque_engaged = 0; // 1 means that torque exceeded the offset_adj value (margin to start torque assistance)
+    if (ui8_pedal_cadence_RPM == 0U)  {
         ui8_torque_engaged = 0;
     }
     if (ui16_adc_pedal_torque_filtered_no_curve >= ui8_adc_pedal_torque_offset_adj) {
@@ -1371,11 +1366,11 @@ static void get_pedal_torque(void) {
 static void reset_torque_samples(void)
 {
     for (uint8_t i = 0; i < 20; i++) {
-        ui16_TSamples[i] = 0;
+        i16_TSamples[i] = 0;
     }
     ui8_TSamplesNum = 0;
     ui8_TSamplesPos = 0;
-    ui16_TSum = 0;
+    i16_TSum = 0;
     i16_TorqueDiffSamePosition = 0;
     i16_TorqueDiffSamePositionFiltered = 0;
 

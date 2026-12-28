@@ -242,14 +242,21 @@ void SysTick_Handler(void) {
     //      3)  get raw adc torque sensor (in 10 bits) and filter
     uint16_t ui16_adc_torque_raw   = (XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_TORQUE_RESULT_REG ) & 0xFFF) >> 2; // torque gr0 ch7 result 7 in bg p2.2
     //filter it (3 X previous + 1 X new)
-    uint16_t ui16_adc_torque_new_filtered = ( ui16_adc_torque_raw + (ui16_adc_torque_filtered<<1) + ui16_adc_torque_filtered) >> 2;
-    if (ui16_adc_torque_new_filtered == ui16_adc_torque_filtered){ // code to ensure it reaches the limits
-        if ( ui16_adc_torque_new_filtered < ui16_adc_torque_raw) 
-            ui16_adc_torque_new_filtered++; 
-        else if (ui16_adc_torque_new_filtered > ui16_adc_torque_raw) 
-            ui16_adc_torque_new_filtered--;
-    }
-    ui16_adc_torque_filtered = ui16_adc_torque_new_filtered;
+//    uint16_t ui16_adc_torque_new_filtered = ( ui16_adc_torque_raw + (ui16_adc_torque_filtered<<1) + ui16_adc_torque_filtered) >> 2;
+//    if (ui16_adc_torque_new_filtered == ui16_adc_torque_filtered){ // code to ensure it reaches the limits
+//        if ( ui16_adc_torque_new_filtered < ui16_adc_torque_raw) 
+//            ui16_adc_torque_new_filtered++; 
+//        else if (ui16_adc_torque_new_filtered > ui16_adc_torque_raw) 
+//            ui16_adc_torque_new_filtered--;
+//    }
+//    ui16_adc_torque_filtered = ui16_adc_torque_new_filtered;
+
+
+    static uint16_t ui16_torque_acc = 0;   // valeur filtrée x 16
+
+    ui16_torque_acc += ui16_adc_torque_raw - (ui16_torque_acc >> 4);
+    ui16_adc_torque_filtered = (ui16_torque_acc + 8) >> 4;
+
     
     // --------- Automatic torque offset calibration during reverse pedalling ---------
     uint16_t ui16_reverse_ref_delta =     ui16_reverse_ref_counter_snapshot - ui16_prev_reverse_ref_counter;
