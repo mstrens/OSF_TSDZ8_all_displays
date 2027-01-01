@@ -136,7 +136,7 @@ static uint8_t toffset_cycle_counter = 0;
 
 // Spider logic (20-sample crank-revolution circular buffer)
 // Number of samples in the average: 10 = half revolution (one leg stroke), 20 = full revolution
-#define TORQUE_AVG_SAMPLES  10    // can only be 10 or 20
+#define TORQUE_AVG_SAMPLES  20    // can only be 10 or 20
 static int16_t i16_TSamples[21];  // signed: negative when raw ADC is below offset
 static uint8_t ui8_TSamplesNum = 0;
 static uint8_t ui8_TSamplesPos = 0;
@@ -1229,7 +1229,7 @@ void new_torque_sample(uint16_t ui16_adc_sample)
 
 // Asymmetric IIR after the torque average (called every 25 ms). Shift 0..8: 0 = no filter,
 // 2 = 0.1 s, 3 = 0.2 s, 4 = 0.4 s, 5 = 0.8 s
-#define TORQUE_IIR_SHIFT_UP    2  // torque rising
+#define TORQUE_IIR_SHIFT_UP    4  // torque rising
 #define TORQUE_IIR_SHIFT_DOWN  4  // torque falling
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
