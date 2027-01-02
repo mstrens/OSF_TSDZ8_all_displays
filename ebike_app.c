@@ -663,7 +663,8 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 }
 
 // Calculate motor ramp depending on speed and cadence (faster reaction when running fast)
-#define RAMP_DOWN_INVERSE_STEP_ASSIST_MIN  PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN// 9 in tsdz2 ; tested with 30 to reduce jerking // fastest ramp down while assisting (brake keeps its own minimum)
+//#define RAMP_DOWN_INVERSE_STEP_ASSIST_MIN  PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN// 9 in tsdz2 ; tested with 30 to reduce jerking // fastest ramp down while assisting (brake keeps its own minimum)
+#define RAMP_DOWN_INVERSE_STEP_ASSIST_MIN  40 // 9 in tsdz2 ; tested with 30 to reduce jerking // fastest ramp down while assisting (brake keeps its own minimum)
 
 static void set_motor_ramp(void)
 {
@@ -1229,8 +1230,8 @@ void new_torque_sample(uint16_t ui16_adc_sample)
 
 // Asymmetric IIR after the torque average (called every 25 ms). Shift 0..8: 0 = no filter,
 // 2 = 0.1 s, 3 = 0.2 s, 4 = 0.4 s, 5 = 0.8 s
-#define TORQUE_IIR_SHIFT_UP    4  // torque rising
-#define TORQUE_IIR_SHIFT_DOWN  4  // torque falling
+#define TORQUE_IIR_SHIFT_UP    5  // torque rising
+#define TORQUE_IIR_SHIFT_DOWN  5  // torque falling
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
 		ui16_adc_pedal_torque_offset_init = filter(ui16_adc_torque_filtered, ui16_adc_pedal_torque_offset_init , 4) ; // get filtered torque captured in motor.c irq1
