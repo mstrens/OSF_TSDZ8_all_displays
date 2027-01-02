@@ -30,7 +30,7 @@
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "00.04.13"      // 0.4 = unified
+#define FIRMWARE_VERSION "00.04.14"      // 0.4 = unified
 
 // here some parameters for testing/debugging
 #define DEBUG_ON_JLINK         (0)  // when 1, messages are generated on jlink; best is to connect only 3 wires (grnd + SWO and S???)
@@ -382,8 +382,8 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 // note : Systick.c contains also some set up for lead angle (table, steps, RPM, ...)
 
 // select how to fill motor current for debugging
-#define USE_MOTOR_CURRENT_FOR_DEBUGGING 1 // 1 = count number of cases where current target goes back to 0 (to debug jerking)
-
+#define USE_MOTOR_CURRENT_FOR_DEBUGGING 2 // 1 = count number of cases where current target goes back to 0 (to debug jerking)
+                                          // 2  = count number of cases where erps change by more than 10% within 100 msec
 
 
 

@@ -793,6 +793,19 @@ static void apply_torque_assist(void)
     dbg_prev_on = on;
     // dbg_drop_count = 0 au reset (votre changement d'état de la lampe)
     #endif
+    #if (USE_MOTOR_CURRENT_FOR_DEBUGGING == (2))
+    static uint16_t erps_ref = 0;
+    static uint8_t tick = 0;
+    if (++tick >= 4U) {                  // once every 100 ms
+        tick = 0;
+        uint16_t erps = ui16_motor_speed_erps;
+        uint16_t diff = (erps > erps_ref) ? (erps - erps_ref) : (erps_ref - erps);
+        if (ui16_wheel_speed_x10 > 80U && diff > (erps_ref / 10U) + 2U) {
+            if (ui8_mon_debug_in_motor_current < 255U) ui8_mon_debug_in_motor_current++;
+        }
+        erps_ref = erps;
+    }
+    #endif
 
 }
 
