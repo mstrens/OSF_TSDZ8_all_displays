@@ -773,6 +773,9 @@ static void mon_reset(void)
     mon_lead_base_max = 0; mon_lead_total_max = 0; mon_fw_max = 0;
     mon_corr_min = MON_NONE; mon_corr_max = -MON_NONE;
     mon_psi_min_x10 = MON_NONE; mon_psi_max_x10 = -MON_NONE;
+    #if (USE_MOTOR_CURRENT_FOR_DEBUGGING == (1))
+    ui8_mon_debug_in_motor_current = 0; // reset the counter when motor_current is used to count the number of cases target current goes to 0
+    #endif
 }
 
 // called at 200 Hz by update_lead_angle() when a new Id/Iq measurement is available

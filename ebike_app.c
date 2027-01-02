@@ -783,6 +783,17 @@ static void apply_torque_assist(void)
         // Set duty cycle target
         ui8_duty_cycle_target = (ui8_adc_battery_current_target) ? ui8_pwm_duty_cycle_max : 0;
     }
+    // monitor number of cases where current drop to 0 (to debug jerking)
+    #if (USE_MOTOR_CURRENT_FOR_DEBUGGING == (1))
+    static uint8_t dbg_prev_on = 0;        
+    uint8_t on = (ui8_adc_battery_current_target > 0U);
+    if (dbg_prev_on && !on && ui16_wheel_speed_x10 > 80U) {  // > 8 km/h
+        if (ui8_mon_debug_in_motor_current < 255U) ui8_mon_debug_in_motor_current++;
+    }
+    dbg_prev_on = on;
+    // dbg_drop_count = 0 au reset (votre changement d'état de la lampe)
+    #endif
+
 }
 
 static void apply_cadence_assist(void)
@@ -1260,7 +1271,8 @@ static void get_pedal_torque(void) {
 		// No PAS sample available, use current value (linearised and normalised, 0..160)
 		ui16_pedal_torque_norm_avg = pedal_torque_linearise_adc(ui16_adc_torque_filtered);
     }
-	
+#define LOW_TORQUE 20	
+    uint8_t shift = (ui8_pedal_cadence_RPM < 55 && ui16_pedal_torque_norm_avg < LOW_TORQUE) ? 5 : 4;
 	// asymmetric IIR low pass after the one-revolution average
 	{
 		static uint32_t ui32_iir_acc = 0; // filtered value x 256
@@ -1271,9 +1283,11 @@ static void get_pedal_torque(void) {
             ui16_pedal_torque_norm_avg_filt = ui16_pedal_torque_norm_avg;
  		} else {
 			if (ui32_target >= ui32_iir_acc) {
-				ui32_iir_acc += (ui32_target - ui32_iir_acc) >> TORQUE_IIR_SHIFT_UP;
+				ui32_iir_acc += (ui32_target - ui32_iir_acc) >> shift;
+                //ui32_iir_acc += (ui32_target - ui32_iir_acc) >> TORQUE_IIR_SHIFT_UP;
 			} else {
-				ui32_iir_acc -= (ui32_iir_acc - ui32_target) >> TORQUE_IIR_SHIFT_DOWN;
+				ui32_iir_acc -= (ui32_iir_acc - ui32_target) >> shift;
+                //ui32_iir_acc -= (ui32_iir_acc - ui32_target) >> TORQUE_IIR_SHIFT_DOWN;
 			}
 			ui16_pedal_torque_norm_avg_filt = (uint16_t)((ui32_iir_acc + 128U) >> 8);
 		}

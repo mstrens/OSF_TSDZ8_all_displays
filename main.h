@@ -30,7 +30,7 @@
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "00.04.12"      // 0.4 = unified
+#define FIRMWARE_VERSION "00.04.13"      // 0.4 = unified
 
 // here some parameters for testing/debugging
 #define DEBUG_ON_JLINK         (0)  // when 1, messages are generated on jlink; best is to connect only 3 wires (grnd + SWO and S???)
@@ -380,6 +380,10 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 // security checks on the currents (see use in systick.c and motor.c): all the limits, ratios, delays and the DISABLE_* switches are in current_protection.h
 
 // note : Systick.c contains also some set up for lead angle (table, steps, RPM, ...)
+
+// select how to fill motor current for debugging
+#define USE_MOTOR_CURRENT_FOR_DEBUGGING 1 // 1 = count number of cases where current target goes back to 0 (to debug jerking)
+
 
 
 
